@@ -1,19 +1,63 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
+  AchievementId,
   FlashcardDeckItem,
   ProgressLogItem,
   StudyCategory,
 } from '../types/app';
+import { evaluateAchievements } from '../lib/achievements';
 
 interface ProgressDashboardProps {
   currentStreak: number;
   bestStreak: number;
   emaxLevel: number;
   emaxScore: number;
+  totalSessions: number;
   progressLogs: ProgressLogItem[];
   flashcardDecks: FlashcardDeckItem[];
   onOpenFlashcards: (deckId?: string) => void;
+  pendingLevelUp?: { from: number; to: number } | null;
+  onConsumeLevelUp?: () => void;
+  dailyGoalMinutes: number;
+  dailyStudyMinutes: number;
+  onUpdateDailyGoal: (targetMinutes: number) => void;
+  onLogStudyMinutes: (addedMinutes: number) => void;
+  unlockedAchievements?: AchievementId[];
 }
+
+const CONFETTI_COLORS = [
+  '#00D4FF',
+  '#34D399',
+  '#FBBF24',
+  '#818CF8',
+  '#F472B6',
+  '#38BDF8',
+];
+
+const CONFETTI_PIECES = Array.from({ length: 56 }, (_, idx) => {
+  const spread = ((idx * 37) % 100) - 50; // -50vw to +50vw
+  const startX = 50 + (((idx * 23) % 44) - 22); // 28vw to 72vw
+  const delay = ((idx * 13) % 18) * 0.025;
+  const duration = 2.1 + ((idx * 17) % 14) * 0.1;
+  const fallY = 65 + ((idx * 19) % 35); // 65vh to 100vh
+  const spin = ((idx % 2 === 0 ? 1 : -1) * (240 + ((idx * 53) % 420)));
+  const isRibbon = idx % 3 === 0;
+  const isCircle = idx % 5 === 0;
+  return {
+    id: idx,
+    startX,
+    driftX: spread * 0.85,
+    fallY,
+    delay,
+    duration,
+    spin,
+    color: CONFETTI_COLORS[idx % CONFETTI_COLORS.length],
+    width: isRibbon ? 12 : isCircle ? 8 : 9,
+    height: isRibbon ? 5 : isCircle ? 8 : 9,
+    borderRadius: isCircle ? '9999px' : '2px',
+  };
+});
 
 const CATEGORY_COLORS: Record<StudyCategory, { stroke: string; bar: string; text: string }> = {
   'Quantum Physics': { stroke: '#00D4FF', bar: 'bg-cyan-400', text: 'text-cyan-300' },
@@ -28,10 +72,59 @@ export const ProgressDashboard: React.FC<ProgressDashboardProps> = ({
   bestStreak,
   emaxLevel,
   emaxScore,
+  totalSessions,
   progressLogs,
   flashcardDecks,
   onOpenFlashcards,
+  pendingLevelUp,
+  onConsumeLevelUp,
+  dailyGoalMinutes,
+  dailyStudyMinutes,
+  onUpdateDailyGoal,
+  onLogStudyMinutes,
+  unlockedAchievements = [],
 }) => {
+  const [confettiBurstKey, setConfettiBurstKey] = useState(0);
+  const [celebratedLevel, setCelebratedLevel] = useState<{ from: number; to: number } | null>(null);
+  const prevLevelRef = useRef(emaxLevel);
+  const [customTargetInput, setCustomTargetInput] = useState<string>(String(dailyGoalMinutes));
+  const [customLogInput, setCustomLogInput] = useState<string>('10');
+
+  useEffect(() => {
+    setCustomTargetInput(String(dailyGoalMinutes));
+  }, [dailyGoalMinutes]);
+
+  useEffect(() => {
+    if (pendingLevelUp && pendingLevelUp.to > pendingLevelUp.from) {
+      setCelebratedLevel(pendingLevelUp);
+      setConfettiBurstKey((k) => k + 1);
+      prevLevelRef.current = emaxLevel;
+      onConsumeLevelUp?.();
+      return;
+    }
+
+    if (emaxLevel > prevLevelRef.current) {
+      setCelebratedLevel({ from: prevLevelRef.current, to: emaxLevel });
+      setConfettiBurstKey((k) => k + 1);
+    }
+    prevLevelRef.current = emaxLevel;
+  }, [emaxLevel, pendingLevelUp, onConsumeLevelUp]);
+
+  useEffect(() => {
+    if (confettiBurstKey === 0) return;
+    const timer = window.setTimeout(() => {
+      setConfettiBurstKey(0);
+    }, 3600);
+    return () => window.clearTimeout(timer);
+  }, [confettiBurstKey]);
+
+  useEffect(() => {
+    if (!celebratedLevel) return;
+    const timer = window.setTimeout(() => {
+      setCelebratedLevel(null);
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [celebratedLevel]);
   // 1. Build 14-day daily study activity data
   const dailyBars = useMemo(() => {
     const today = new Date();
@@ -144,48 +237,444 @@ export const ProgressDashboard: React.FC<ProgressDashboardProps> = ({
 
   const totalCardsMastered = flashcardDecks.reduce((acc, d) => acc + d.masteredCount, 0);
 
+  const achievements = useMemo(
+    () =>
+      evaluateAchievements({
+        progressLogs,
+        totalSessions,
+        currentStreak,
+        bestStreak,
+        emaxLevel,
+        dailyGoalMinutes,
+        dailyStudyMinutes,
+        flashcardDecks,
+        persistedIds: unlockedAchievements,
+      }),
+    [
+      bestStreak,
+      currentStreak,
+      dailyGoalMinutes,
+      dailyStudyMinutes,
+      emaxLevel,
+      flashcardDecks,
+      progressLogs,
+      totalSessions,
+      unlockedAchievements,
+    ]
+  );
+
+  const unlockedAchievementCount = useMemo(
+    () => achievements.filter((item) => item.unlocked).length,
+    [achievements]
+  );
+
   return (
-    <section className="mt-4 space-y-5">
+    <section className="mt-4 space-y-5 relative">
+      {/* Celebratory Confetti Shower on EMAX Level Up */}
+      <AnimatePresence>
+        {confettiBurstKey > 0 && (
+          <div
+            key={`confetti-${confettiBurstKey}`}
+            aria-hidden="true"
+            className="fixed inset-0 z-40 pointer-events-none overflow-hidden"
+          >
+            {CONFETTI_PIECES.map((piece) => (
+              <motion.span
+                key={piece.id}
+                initial={{
+                  opacity: 1,
+                  x: `${piece.startX}vw`,
+                  y: '-8vh',
+                  scale: 0.5,
+                  rotate: 0,
+                  rotateX: 0,
+                  rotateY: 0,
+                }}
+                animate={{
+                  opacity: [1, 1, 0.9, 0],
+                  x: `${piece.startX + piece.driftX}vw`,
+                  y: `${piece.fallY}vh`,
+                  scale: [0.7, 1.15, 1, 0.85],
+                  rotate: piece.spin,
+                  rotateX: piece.spin * 0.7,
+                  rotateY: piece.spin * 0.5,
+                }}
+                exit={{ opacity: 0 }}
+                transition={{
+                  duration: piece.duration,
+                  delay: piece.delay,
+                  ease: [0.16, 1, 0.3, 1],
+                }}
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: `${piece.width}px`,
+                  height: `${piece.height}px`,
+                  backgroundColor: piece.color,
+                  borderRadius: piece.borderRadius,
+                  boxShadow: `0 0 8px ${piece.color}66`,
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Level-Up Celebration Banner */}
+      <AnimatePresence>
+        {celebratedLevel && (
+          <motion.div
+            initial={{ opacity: 0, y: -14, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.97 }}
+            transition={{ duration: 0.35, ease: 'easeOut' }}
+            className="glass-card rounded-2xl p-4 border border-emerald-400/50 bg-emerald-950/40 flex items-center justify-between gap-4 shadow-lg shadow-emerald-500/15"
+            role="status"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 text-lg">
+                <i className="fa-solid fa-trophy" />
+              </div>
+              <div>
+                <p className="text-sm font-extrabold text-white">
+                  EMAX Level Up! Level {celebratedLevel.from} &rarr; Level {celebratedLevel.to}
+                </p>
+                <p className="text-xs text-emerald-200/90">
+                  Outstanding momentum across your study sessions — keep building your streak!
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setCelebratedLevel(null)}
+              className="text-xs text-emerald-200 hover:text-white px-2.5 py-1.5 rounded-lg bg-emerald-500/20"
+              aria-label="Dismiss celebration"
+            >
+              <i className="fa-solid fa-xmark" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Calm, Burnout-Free Mentor Reflection Strip */}
+      <div className="glass-card rounded-2xl p-4 border border-cyan-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start sm:items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center text-cyan-300 flex-shrink-0">
+            <i className="fa-solid fa-seedling" />
+          </div>
+          <div>
+            <p className="text-xs sm:text-sm font-bold text-white">
+              {progressLogs.length === 0
+                ? 'Welcome to your learning journal — every question you ask is a step forward.'
+                : currentStreak >= 3
+                ? `Steady momentum across ${currentStreak} days — consistency beats cramming every time.`
+                : 'Take learning at your own pace. Resting or returning after a break is part of real mastery.'}
+            </p>
+            <p className="text-[11px] text-slate-300 mt-0.5">
+              Focus on curiosity, clarity, and confidence gained — no pressure, no rush.
+            </p>
+          </div>
+        </div>
+        <span className="text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-3 py-1.5 rounded-xl whitespace-nowrap self-start sm:self-center">
+          Confidence Builder
+        </span>
+      </div>
+
       {/* KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="glass-card rounded-2xl p-4 border border-cyan-500/20">
           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            Daily Study Streak
+            Daily Momentum
           </span>
           <div className="mt-1 flex items-baseline gap-2 tabular-nums">
             <span className="text-2xl font-extrabold text-cyan-300">{currentStreak}</span>
-            <span className="text-xs text-slate-400">days (best {bestStreak})</span>
+            <span className="text-xs text-slate-400">days (peak {bestStreak})</span>
           </div>
         </div>
 
-        <div className="glass-card rounded-2xl p-4 border border-emerald-500/20">
+        <motion.div
+          animate={
+            celebratedLevel
+              ? { scale: [1, 1.03, 1], borderColor: ['rgba(52,211,153,0.35)', 'rgba(52,211,153,0.9)', 'rgba(52,211,153,0.35)'] }
+              : {}
+          }
+          transition={{ duration: 1.2, repeat: celebratedLevel ? 2 : 0 }}
+          className={`glass-card rounded-2xl p-4 border ${
+            celebratedLevel ? 'border-emerald-400 shadow-lg shadow-emerald-500/20' : 'border-emerald-500/20'
+          }`}
+        >
           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            EMAX Level
+            EMAX Mastery
           </span>
           <div className="mt-1 flex items-baseline gap-2 tabular-nums">
             <span className="text-2xl font-extrabold text-emerald-300">LVL {emaxLevel}</span>
             <span className="text-xs text-slate-400">{emaxScore} pts</span>
           </div>
-        </div>
+        </motion.div>
 
         <div className="glass-card rounded-2xl p-4 border border-indigo-500/20">
           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            Topics Logged
+            Topics Explored
           </span>
           <div className="mt-1 flex items-baseline gap-2 tabular-nums">
             <span className="text-2xl font-extrabold text-indigo-300">{progressLogs.length}</span>
-            <span className="text-xs text-slate-400">activities</span>
+            <span className="text-xs text-slate-400">sessions</span>
           </div>
         </div>
 
         <div className="glass-card rounded-2xl p-4 border border-purple-500/20">
           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            Flashcards Mastered
+            Memory Wins
           </span>
           <div className="mt-1 flex items-baseline gap-2 tabular-nums">
             <span className="text-2xl font-extrabold text-purple-300">{totalCardsMastered}</span>
             <span className="text-xs text-slate-400">across {flashcardDecks.length} decks</span>
           </div>
+        </div>
+      </div>
+
+      {/* Daily Study Goals */}
+      {(() => {
+        const safeTarget = Math.max(5, dailyGoalMinutes || 30);
+        const rawPct = Math.round((dailyStudyMinutes / safeTarget) * 100);
+        const barPct = Math.min(100, Math.max(0, rawPct));
+        const remaining = Math.max(0, safeTarget - dailyStudyMinutes);
+        const goalReached = dailyStudyMinutes >= safeTarget;
+
+        return (
+          <div className="glass-card rounded-3xl p-5 md:p-6 border border-cyan-500/20 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <i className="fa-solid fa-bullseye text-cyan-400" />
+                  <span>Daily Study Goals</span>
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  {goalReached
+                    ? 'Daily study goal reached! Celebrate your focus and take a restful break anytime.'
+                    : `${remaining} min left to reach today's gentle target — coaching, quizzes, flashcards, and focus timers all count.`}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 tabular-nums self-start sm:self-center">
+                <span
+                  className={`px-3 py-1 rounded-xl text-xs font-bold border ${
+                    goalReached
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                      : 'bg-slate-950 border-slate-800 text-cyan-300'
+                  }`}
+                >
+                  {dailyStudyMinutes} / {safeTarget} min ({rawPct}%)
+                </span>
+              </div>
+            </div>
+
+            {/* Small Progress Bar */}
+            <div className="space-y-1.5">
+              <div
+                className="w-full h-3 bg-slate-950 rounded-full overflow-hidden border border-slate-800"
+                role="progressbar"
+                aria-valuenow={barPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Daily study goal progress"
+              >
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    goalReached
+                      ? 'bg-gradient-to-r from-emerald-400 to-cyan-400'
+                      : 'bg-gradient-to-r from-cyan-500 to-indigo-400'
+                  }`}
+                  style={{ width: `${barPct}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Target & Time Logging Controls */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+              {/* Set Daily Target */}
+              <div className="bg-slate-950/75 rounded-2xl p-3.5 border border-slate-800 space-y-2.5">
+                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block">
+                  Set Daily Target (min)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[15, 30, 45, 60, 90].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => onUpdateDailyGoal(preset)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition tabular-nums ${
+                        safeTarget === preset
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {preset}m
+                    </button>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const parsed = parseInt(customTargetInput, 10);
+                    if (!Number.isNaN(parsed)) {
+                      onUpdateDailyGoal(Math.min(480, Math.max(5, parsed)));
+                    }
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="number"
+                    min={5}
+                    max={480}
+                    value={customTargetInput}
+                    onChange={(e) => setCustomTargetInput(e.target.value)}
+                    aria-label="Custom daily study target in minutes"
+                    className="min-w-0 flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:border-cyan-400 outline-none tabular-nums"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                  >
+                    Save Target
+                  </button>
+                </form>
+              </div>
+
+              {/* Log Study Time */}
+              <div className="bg-slate-950/75 rounded-2xl p-3.5 border border-slate-800 space-y-2.5">
+                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block">
+                  Track Today&apos;s Study Time
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[5, 15, 25].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => onLogStudyMinutes(mins)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-xs font-semibold transition tabular-nums"
+                    >
+                      +{mins} min
+                    </button>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const parsed = parseInt(customLogInput, 10);
+                    if (!Number.isNaN(parsed) && parsed > 0) {
+                      onLogStudyMinutes(Math.min(240, parsed));
+                    }
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    max={240}
+                    value={customLogInput}
+                    onChange={(e) => setCustomLogInput(e.target.value)}
+                    aria-label="Minutes studied to log"
+                    className="min-w-0 flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:border-emerald-400 outline-none tabular-nums"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                  >
+                    Log Time
+                  </button>
+                </form>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Achievements */}
+      <div className="glass-card rounded-3xl p-5 md:p-6 border border-amber-500/20 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <i className="fa-solid fa-award text-amber-400" />
+              <span>Achievements</span>
+            </h3>
+            <p className="text-xs text-slate-300 mt-0.5">
+              Earn milestone badges for morning study, deep focus sessions, steady streaks, and curiosity.
+            </p>
+          </div>
+          <span className="px-3 py-1 rounded-xl text-xs font-bold border bg-amber-500/15 border-amber-400/40 text-amber-200 tabular-nums self-start sm:self-center">
+            {unlockedAchievementCount} / {achievements.length} Badges Unlocked
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {achievements.map((badge) => (
+            <div
+              key={badge.id}
+              className={`rounded-2xl p-3.5 border transition ${
+                badge.unlocked
+                  ? `bg-gradient-to-br ${badge.accentGradient} ${badge.borderClass} shadow-md shadow-slate-950/50`
+                  : 'bg-slate-950/65 border-slate-800/90 opacity-80'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-11 h-11 rounded-2xl flex-shrink-0 flex items-center justify-center border text-base ${
+                    badge.unlocked
+                      ? `bg-slate-950/80 ${badge.borderClass} ${badge.iconTextClass}`
+                      : 'bg-slate-900 border-slate-800 text-slate-500'
+                  }`}
+                  aria-hidden="true"
+                >
+                  <i className={badge.icon} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <h4
+                      className={`text-xs sm:text-sm font-bold truncate ${
+                        badge.unlocked ? 'text-white' : 'text-slate-300'
+                      }`}
+                    >
+                      {badge.title}
+                    </h4>
+                    {badge.unlocked ? (
+                      <span
+                        className="text-emerald-300 text-xs flex-shrink-0"
+                        title="Achievement unlocked"
+                      >
+                        <i className="fa-solid fa-circle-check" />
+                      </span>
+                    ) : (
+                      <span
+                        className="text-slate-500 text-[11px] flex-shrink-0"
+                        title="In progress"
+                      >
+                        <i className="fa-solid fa-lock" />
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-300/90 leading-snug mt-0.5">
+                    {badge.description}
+                  </p>
+                  <div className="mt-2 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                      <span className={badge.unlocked ? badge.iconTextClass : 'text-slate-400'}>
+                        {badge.progressLabel}
+                      </span>
+                      <span className="text-slate-400">{badge.progressPct}%</span>
+                    </div>
+                    <div className="h-1.5 bg-slate-900/90 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          badge.unlocked ? 'bg-emerald-400' : 'bg-slate-600'
+                        }`}
+                        style={{ width: `${badge.progressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
 

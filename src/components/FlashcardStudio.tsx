@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ChatMessage, FlashcardDeckItem, StudyCategory } from '../types/app';
+import { safeFetchJson } from '../lib/safeFetchJson';
 
 interface FlashcardStudioProps {
   isOpen: boolean;
@@ -75,20 +76,20 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
     setGenerating(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/gemini/flashcards', {
+      const data = await safeFetchJson<{
+        title?: string;
+        category?: StudyCategory;
+        cards: any[];
+      }>('/api/gemini/flashcards', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          conversation: chatMessages.map((m) => ({ sender: m.sender, text: m.text })),
+          conversation: chatMessages.map((m) => ({ sender: m.sender, text: m.text, isError: m.isError })),
           board,
           language,
           topicHint: topicHint.trim(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to generate flashcard deck.');
-      }
 
       const newDeck: FlashcardDeckItem = {
         id: `deck-${Date.now()}`,
@@ -174,8 +175,20 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
-            {errorMsg}
+          <div className="p-3.5 rounded-xl bg-amber-950/50 border border-amber-500/40 text-xs text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="space-y-0.5">
+              <p className="font-semibold">{errorMsg}</p>
+              <p className="text-[11px] text-amber-200/80">
+                Tip: Ask at least one question in AI Coaching first, then tap Retry.
+              </p>
+            </div>
+            <button
+              onClick={handleGenerateFromChat}
+              disabled={generating}
+              className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap self-start sm:self-center"
+            >
+              Retry
+            </button>
           </div>
         )}
 

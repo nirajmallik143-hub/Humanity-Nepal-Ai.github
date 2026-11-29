@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { compressImageFile, safeFetchJson } from '../lib/safeFetchJson';
 
 interface CreativeMediaStudioProps {
   language: string;
@@ -63,7 +64,7 @@ export const CreativeMediaStudio: React.FC<CreativeMediaStudioProps> = ({
           setTranscribing(true);
           try {
             const base64Data = await blobToBase64(audioBlob);
-            const res = await fetch('/api/gemini/transcribe', {
+            const data = await safeFetchJson<{ text?: string }>('/api/gemini/transcribe', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -72,11 +73,9 @@ export const CreativeMediaStudio: React.FC<CreativeMediaStudioProps> = ({
                 language,
               }),
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Transcription failed');
             setTranscriptText(data.text || '');
           } catch (err: any) {
-            setTranscribeError(err?.message || 'Unable to transcribe audio.');
+            setTranscribeError(err?.message || 'Unable to transcribe audio right now.');
           } finally {
             setTranscribing(false);
           }
@@ -100,7 +99,7 @@ export const CreativeMediaStudio: React.FC<CreativeMediaStudioProps> = ({
     setTranscribing(true);
     try {
       const base64Data = await blobToBase64(file);
-      const res = await fetch('/api/gemini/transcribe', {
+      const data = await safeFetchJson<{ text?: string }>('/api/gemini/transcribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -109,41 +108,42 @@ export const CreativeMediaStudio: React.FC<CreativeMediaStudioProps> = ({
           language,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Transcription failed');
       setTranscriptText(data.text || '');
     } catch (err: any) {
-      setTranscribeError(err?.message || 'Unable to transcribe audio file.');
+      setTranscribeError(err?.message || 'Unable to transcribe that audio file right now.');
     } finally {
       setTranscribing(false);
       e.target.value = '';
     }
   };
 
-  const handleRefImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleRefImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
+    try {
+      const compressed = await compressImageFile(file, 1280, 0.82);
       setRefImage({
-        data: String(ev.target?.result || ''),
-        mimeType: file.type || 'image/png',
+        data: compressed.dataUrl,
+        mimeType: compressed.mimeType,
         name: file.name,
       });
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    } catch {
+      setImgError('Could not load that reference photo. Please try another image.');
+    } finally {
+      e.target.value = '';
+    }
   };
 
-  const handleGenerateImage = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGenerateImage = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!imgPrompt.trim()) return;
     setImgLoading(true);
     setImgError(null);
     try {
-      const res = await fetch('/api/gemini/image', {
+      const data = await safeFetchJson<{ imageUrl: string; caption?: string }>('/api/gemini/image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        timeoutMs: 75000,
         body: JSON.stringify({
           prompt: imgPrompt.trim(),
           imageBase64: refImage?.data,
@@ -152,26 +152,25 @@ export const CreativeMediaStudio: React.FC<CreativeMediaStudioProps> = ({
           imageSize: imgSize,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Image generation failed');
       setGeneratedImage(data.imageUrl);
       setImageCaption(data.caption || null);
     } catch (err: any) {
-      setImgError(err?.message || 'Unable to generate image.');
+      setImgError(err?.message || 'Unable to create that illustration right now.');
     } finally {
       setImgLoading(false);
     }
   };
 
-  const handleGenerateMusic = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGenerateMusic = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!musicPrompt.trim()) return;
     setMusicLoading(true);
     setMusicError(null);
     try {
-      const res = await fetch('/api/gemini/music', {
+      const data = await safeFetchJson<{ audioDataUrl: string; lyrics?: string }>('/api/gemini/music', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        timeoutMs: 90000,
         body: JSON.stringify({
           prompt: musicPrompt.trim(),
           mode: musicMode,
@@ -179,12 +178,10 @@ export const CreativeMediaStudio: React.FC<CreativeMediaStudioProps> = ({
           mimeType: refImage?.mimeType || 'image/png',
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Music generation failed');
       setMusicDataUrl(data.audioDataUrl);
       setMusicLyrics(data.lyrics || null);
     } catch (err: any) {
-      setMusicError(err?.message || 'Unable to generate music.');
+      setMusicError(err?.message || 'Unable to generate your focus track right now.');
     } finally {
       setMusicLoading(false);
     }
@@ -312,8 +309,15 @@ export const CreativeMediaStudio: React.FC<CreativeMediaStudioProps> = ({
           </button>
 
           {imgError && (
-            <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-xs text-amber-200">
-              {imgError}
+            <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-xs text-amber-100 flex items-center justify-between gap-2">
+              <span>{imgError}</span>
+              <button
+                type="button"
+                onClick={() => handleGenerateImage()}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold whitespace-nowrap"
+              >
+                Retry
+              </button>
             </div>
           )}
 
@@ -382,8 +386,15 @@ export const CreativeMediaStudio: React.FC<CreativeMediaStudioProps> = ({
           </button>
 
           {musicError && (
-            <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-xs text-amber-200">
-              {musicError}
+            <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-xs text-amber-100 flex items-center justify-between gap-2">
+              <span>{musicError}</span>
+              <button
+                type="button"
+                onClick={() => handleGenerateMusic()}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold whitespace-nowrap"
+              >
+                Retry
+              </button>
             </div>
           )}
 

@@ -37,28 +37,48 @@ import {
 import { usePWAInstall } from './usePWAInstall';
 import { getTranslation, keyboardsData } from './translations';
 import {
+  AchievementId,
   ActivityType,
   ChatMessage,
   FlashcardDeckItem,
   GroupMessage,
+  MallikSupportTier,
+  MentorPacingMode,
   ProgressLogItem,
+  RetryCoachingPayload,
   StudyAlarm,
   StudyCategory,
+  TalentArea,
+  TalentLicenceRequestItem,
+  TeachLearnExchangeMode,
+  TeachLearnPostItem,
   VideoItem,
 } from './types/app';
+import { ALLOWED_ACHIEVEMENT_IDS, evaluateAchievements } from './lib/achievements';
+import { compressImageFile, safeFetchJson } from './lib/safeFetchJson';
+import { FormattedMessageText } from './components/FormattedMessageText';
 import { QuantumGameArena } from './components/QuantumGameArena';
 import { ProgressDashboard } from './components/ProgressDashboard';
 import { FlashcardStudio } from './components/FlashcardStudio';
 import { GlobalLearningMap } from './components/GlobalLearningMap';
 import { CreativeMediaStudio } from './components/CreativeMediaStudio';
 import { Background3DView } from './components/Background3DView';
+import { TeachLearnLicenceHub } from './components/TeachLearnLicenceHub';
 
 import learningHubThumb from './assets/images/learning_hub_thumb_1795973868987.jpg';
 import seismicThumb from './assets/images/seismic_resilience_thumb_1795973868996.jpg';
 
+const PACING_OPTIONS: Array<{ id: MentorPacingMode; label: string }> = [
+  { id: 'simple', label: 'Explain simply' },
+  { id: 'step_by_step', label: 'Step-by-step' },
+  { id: 'eli12', label: "Like I'm 12" },
+  { id: 'exam_ready', label: 'Exam-ready' },
+];
+
 type ActiveTab =
   | 'coaching'
   | 'progress'
+  | 'teachlearn'
   | 'emax'
   | 'studio'
   | 'hubs'
@@ -128,7 +148,7 @@ function classifyStudyCategory(text: string): StudyCategory {
 const VALID_BOARDS = ['cdc', 'neb', 'cambridge', 'ib', 'cbse'];
 
 export default function App() {
-  const { isInstallable, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   // Google Maps Quota Banner State
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
@@ -159,10 +179,19 @@ export default function App() {
   const [emaxLevel, setEmaxLevel] = useState<number>(1);
   const [emaxScore, setEmaxScore] = useState<number>(0);
   const [totalSessions, setTotalSessions] = useState<number>(0);
+  const [dailyGoalMinutes, setDailyGoalMinutes] = useState<number>(30);
+  const [dailyStudyMinutes, setDailyStudyMinutes] = useState<number>(0);
+  const [dailyGoalDateKey, setDailyGoalDateKey] = useState<string>(getTodayDateKey());
+  const [unlockedAchievements, setUnlockedAchievements] = useState<AchievementId[]>([]);
   const [progressLogs, setProgressLogs] = useState<ProgressLogItem[]>([]);
   const [flashcardDecks, setFlashcardDecks] = useState<FlashcardDeckItem[]>([]);
   const [flashcardStudioOpen, setFlashcardStudioOpen] = useState(false);
   const [activeDeckId, setActiveDeckId] = useState<string | null>(null);
+  const [pendingLevelUp, setPendingLevelUp] = useState<{ from: number; to: number } | null>(null);
+  const profileHydratedRef = useRef(false);
+  const prevKnownEmaxLevelRef = useRef(1);
+  const lastSyncedAchievementsRef = useRef<string>('');
+  const achievementsToastArmedRef = useRef(false);
 
   // Saved Map Hubs
   const [savedHubs, setSavedHubs] = useState<
@@ -179,6 +208,7 @@ export default function App() {
     },
   ]);
   const [chatInput, setChatInput] = useState('');
+  const [pacingMode, setPacingMode] = useState<MentorPacingMode>('step_by_step');
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [attachedImage, setAttachedImage] = useState<{
     data: string;
@@ -254,6 +284,10 @@ export default function App() {
   const [cloudGroupMessages, setCloudGroupMessages] = useState<GroupMessage[]>([]);
   const [groupInput, setGroupInput] = useState('');
 
+  // Mutual Teach & Learn + Mallik Group Talent Licences
+  const [teachLearnPosts, setTeachLearnPosts] = useState<TeachLearnPostItem[]>([]);
+  const [talentRequests, setTalentRequests] = useState<TalentLicenceRequestItem[]>([]);
+
   // PWA Install Modal
   const [installModalOpen, setInstallModalOpen] = useState(false);
 
@@ -324,12 +358,36 @@ export default function App() {
       (snap) => {
         if (snap.exists()) {
           const d = snap.data();
+          const incomingLevel = Number(d.emaxLevel ?? 1);
+          if (!profileHydratedRef.current) {
+            profileHydratedRef.current = true;
+            prevKnownEmaxLevelRef.current = incomingLevel;
+          } else if (incomingLevel > prevKnownEmaxLevelRef.current) {
+            setPendingLevelUp({ from: prevKnownEmaxLevelRef.current, to: incomingLevel });
+            prevKnownEmaxLevelRef.current = incomingLevel;
+          } else {
+            prevKnownEmaxLevelRef.current = incomingLevel;
+          }
+          const today = getTodayDateKey();
+          const savedGoalDate = typeof d.dailyGoalDateKey === 'string' ? d.dailyGoalDateKey : today;
           setCurrentStreak(Number(d.currentStreak ?? 1));
           setBestStreak(Number(d.bestStreak ?? 1));
-          setLastStudyDate(String(d.lastStudyDate || getTodayDateKey()));
-          setEmaxLevel(Number(d.emaxLevel ?? 1));
+          setLastStudyDate(String(d.lastStudyDate || today));
+          setEmaxLevel(incomingLevel);
           setEmaxScore(Number(d.emaxScore ?? 0));
           setTotalSessions(Number(d.totalSessions ?? 0));
+          setDailyGoalMinutes(Math.min(480, Math.max(5, Number(d.dailyGoalMinutes ?? 30))));
+          setDailyGoalDateKey(today);
+          setDailyStudyMinutes(
+            savedGoalDate === today ? Math.min(1440, Math.max(0, Number(d.dailyStudyMinutes ?? 0))) : 0
+          );
+          const rawAchievements = Array.isArray(d.unlockedAchievements)
+            ? (d.unlockedAchievements as AchievementId[]).filter((id) =>
+                ALLOWED_ACHIEVEMENT_IDS.includes(id)
+              )
+            : [];
+          lastSyncedAchievementsRef.current = [...rawAchievements].sort().join(',');
+          setUnlockedAchievements(rawAchievements);
         }
       },
       (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
@@ -346,6 +404,9 @@ export default function App() {
       (snap) => {
         const rows: ProgressLogItem[] = snap.docs.map((d) => {
           const data = d.data();
+          const createdAtObj = data.createdAt as { toDate?: () => Date } | undefined;
+          const createdDate =
+            typeof createdAtObj?.toDate === 'function' ? createdAtObj.toDate() : null;
           return {
             id: d.id,
             dateKey: String(data.dateKey),
@@ -354,9 +415,11 @@ export default function App() {
             pointsEarned: Number(data.pointsEarned ?? 0),
             emaxLevelSnapshot: Number(data.emaxLevelSnapshot ?? 1),
             cumulativeScoreSnapshot: Number(data.cumulativeScoreSnapshot ?? 0),
+            studyHour: createdDate ? createdDate.getHours() : undefined,
           };
         });
         setProgressLogs(rows);
+        achievementsToastArmedRef.current = true;
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/progressLogs`)
     );
@@ -490,6 +553,94 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'groupMessages')
     );
 
+    const teachLearnQuery = query(
+      collection(db, 'teachLearnPosts'),
+      where('isPublic', '==', true),
+      limit(50)
+    );
+    const unsubTeachLearn = onSnapshot(
+      teachLearnQuery,
+      (snap) => {
+        const rows: TeachLearnPostItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          const ts = data.createdAt as { toMillis?: () => number } | undefined;
+          return {
+            id: d.id,
+            authorUid: String(data.authorUid || ''),
+            authorName: String(data.authorName || 'Learner'),
+            exchangeMode:
+              data.exchangeMode === 'learn_from_student' ? 'learn_from_student' : 'teach_student',
+            category: (data.category as StudyCategory) || 'General',
+            board: String(data.board || 'cdc'),
+            title: String(data.title || ''),
+            content: String(data.content || ''),
+            keyTakeaway: data.keyTakeaway ? String(data.keyTakeaway) : undefined,
+            endorsementCount: Number(data.endorsementCount ?? 0),
+            isPublic: Boolean(data.isPublic),
+            createdAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : 0,
+          };
+        });
+        rows.sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setTeachLearnPosts(rows);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'teachLearnPosts')
+    );
+
+    const isOwnerAdminUser =
+      firebaseUser.email?.toLowerCase() === 'nirajmallik143@gmail.com' &&
+      firebaseUser.emailVerified;
+    const talentRequestsQuery = isOwnerAdminUser
+      ? query(collection(db, 'talentLicenceRequests'), limit(50))
+      : query(
+          collection(db, 'talentLicenceRequests'),
+          where('applicantUid', '==', uid),
+          limit(30)
+        );
+    const unsubTalentRequests = onSnapshot(
+      talentRequestsQuery,
+      (snap) => {
+        const rows: TalentLicenceRequestItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          const ts = data.createdAt as { toMillis?: () => number } | undefined;
+          return {
+            id: d.id,
+            applicantUid: String(data.applicantUid || ''),
+            studentName: String(data.studentName || ''),
+            regionOrSchool: String(data.regionOrSchool || ''),
+            talentArea: (data.talentArea as TalentArea) || 'Coding & AI',
+            talentProof: String(data.talentProof || ''),
+            resourceBarrier: String(data.resourceBarrier || ''),
+            supportTier:
+              (data.supportTier as MallikSupportTier) ||
+              'Mallik Group Full Learning & Tech Licence',
+            nominatedBy: data.nominatedBy ? String(data.nominatedBy) : undefined,
+            status:
+              data.status === 'approved' || data.status === 'declined'
+                ? data.status
+                : 'pending_owner_confirmation',
+            ownerConfirmed: Boolean(data.ownerConfirmed),
+            approvedByEmail: String(data.approvedByEmail || ''),
+            ownerConfirmationNote: data.ownerConfirmationNote
+              ? String(data.ownerConfirmationNote)
+              : undefined,
+            licenceCode: String(data.licenceCode || ''),
+            createdAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : 0,
+          };
+        });
+        rows.sort((a, b) => {
+          if (a.status === 'pending_owner_confirmation' && b.status !== 'pending_owner_confirmation') {
+            return -1;
+          }
+          if (b.status === 'pending_owner_confirmation' && a.status !== 'pending_owner_confirmation') {
+            return 1;
+          }
+          return b.createdAtMs - a.createdAtMs;
+        });
+        setTalentRequests(rows);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'talentLicenceRequests')
+    );
+
     return () => {
       unsubProfile();
       unsubLogs();
@@ -498,6 +649,8 @@ export default function App() {
       unsubHubs();
       unsubVideos();
       unsubGroup();
+      unsubTeachLearn();
+      unsubTalentRequests();
     };
   }, [authReady, firebaseUser]);
 
@@ -516,15 +669,27 @@ export default function App() {
       }
       const nextBestStreak = Math.max(bestStreak, nextStreak);
       const nextSessions = totalSessions + 1;
+      const minutesCredit =
+        activityType === 'pomodoro' ? 25 : activityType === 'flashcards' ? 3 : 5;
+      const baseMinutesToday = dailyGoalDateKey === today ? dailyStudyMinutes : 0;
+      const nextDailyMinutes = Math.min(1440, baseMinutesToday + minutesCredit);
 
       setEmaxScore(nextScore);
       setEmaxLevel(nextLevel);
+      if (nextLevel > prevKnownEmaxLevelRef.current) {
+        setPendingLevelUp({ from: prevKnownEmaxLevelRef.current, to: nextLevel });
+        prevKnownEmaxLevelRef.current = nextLevel;
+        showToast(`EMAX Level Up! Level ${nextLevel} unlocked!`);
+      }
       setCurrentStreak(nextStreak);
       setBestStreak(nextBestStreak);
       setLastStudyDate(today);
       setTotalSessions(nextSessions);
+      setDailyGoalDateKey(today);
+      setDailyStudyMinutes(nextDailyMinutes);
 
       if (!firebaseUser) {
+        achievementsToastArmedRef.current = true;
         setProgressLogs((prev) => [
           ...prev,
           {
@@ -535,6 +700,7 @@ export default function App() {
             pointsEarned: points,
             emaxLevelSnapshot: nextLevel,
             cumulativeScoreSnapshot: nextScore,
+            studyHour: new Date().getHours(),
           },
         ]);
         return;
@@ -550,6 +716,9 @@ export default function App() {
           emaxLevel: nextLevel,
           emaxScore: nextScore,
           totalSessions: nextSessions,
+          dailyGoalMinutes,
+          dailyStudyMinutes: nextDailyMinutes,
+          dailyGoalDateKey: today,
           updatedAt: serverTimestamp(),
         });
 
@@ -567,8 +736,137 @@ export default function App() {
         handleFirestoreError(err, OperationType.WRITE, `users/${uid}/progressLogs/${logId}`);
       }
     },
-    [bestStreak, currentStreak, emaxScore, firebaseUser, lastStudyDate, totalSessions]
+    [
+      bestStreak,
+      currentStreak,
+      dailyGoalDateKey,
+      dailyGoalMinutes,
+      dailyStudyMinutes,
+      emaxScore,
+      firebaseUser,
+      lastStudyDate,
+      showToast,
+      totalSessions,
+    ]
   );
+
+  const handleUpdateDailyGoal = useCallback(
+    async (targetMinutes: number) => {
+      const clamped = Math.min(480, Math.max(5, Math.round(targetMinutes)));
+      const today = getTodayDateKey();
+      setDailyGoalMinutes(clamped);
+      showToast(`Daily study target set to ${clamped} minutes.`);
+      if (!firebaseUser) return;
+      const uid = firebaseUser.uid;
+      try {
+        await updateDoc(doc(db, 'users', uid), {
+          dailyGoalMinutes: clamped,
+          dailyGoalDateKey: today,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      }
+    },
+    [firebaseUser, showToast]
+  );
+
+  const handleLogStudyMinutes = useCallback(
+    async (addedMinutes: number) => {
+      const safeAdd = Math.min(240, Math.max(1, Math.round(addedMinutes)));
+      const today = getTodayDateKey();
+      const currentHour = new Date().getHours();
+      const baseMinutes = dailyGoalDateKey === today ? dailyStudyMinutes : 0;
+      const nextMinutes = Math.min(1440, baseMinutes + safeAdd);
+      achievementsToastArmedRef.current = true;
+      setDailyGoalDateKey(today);
+      setDailyStudyMinutes(nextMinutes);
+
+      let nextAchievements = unlockedAchievements;
+      const unlockedEarlyBirdNow =
+        currentHour >= 5 && currentHour < 11 && !unlockedAchievements.includes('early_bird');
+      if (unlockedEarlyBirdNow) {
+        nextAchievements = [...unlockedAchievements, 'early_bird' as AchievementId].slice(0, 12);
+        lastSyncedAchievementsRef.current = [...nextAchievements].sort().join(',');
+        setUnlockedAchievements(nextAchievements);
+      }
+
+      showToast(
+        unlockedEarlyBirdNow
+          ? `Achievement Unlocked: Early Bird! (+${safeAdd} min logged)`
+          : nextMinutes >= dailyGoalMinutes && baseMinutes < dailyGoalMinutes
+          ? `Logged +${safeAdd} min — Daily study goal reached!`
+          : `Logged +${safeAdd} min (${nextMinutes}/${dailyGoalMinutes} min today).`
+      );
+      if (!firebaseUser) return;
+      const uid = firebaseUser.uid;
+      try {
+        await updateDoc(doc(db, 'users', uid), {
+          dailyStudyMinutes: nextMinutes,
+          dailyGoalDateKey: today,
+          ...(unlockedEarlyBirdNow ? { unlockedAchievements: nextAchievements } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      }
+    },
+    [dailyGoalDateKey, dailyGoalMinutes, dailyStudyMinutes, firebaseUser, showToast, unlockedAchievements]
+  );
+
+  // Sync newly earned achievements and celebrate milestones
+  useEffect(() => {
+    const today = getTodayDateKey();
+    const todayMinutes = dailyGoalDateKey === today ? dailyStudyMinutes : 0;
+    const evaluated = evaluateAchievements({
+      progressLogs,
+      totalSessions,
+      currentStreak,
+      bestStreak,
+      emaxLevel,
+      dailyGoalMinutes,
+      dailyStudyMinutes: todayMinutes,
+      flashcardDecks,
+      persistedIds: unlockedAchievements,
+    });
+    const newlyUnlocked = evaluated.filter(
+      (badge) => badge.unlocked && !unlockedAchievements.includes(badge.id)
+    );
+    if (newlyUnlocked.length === 0) return;
+
+    const merged = Array.from(
+      new Set<AchievementId>([...unlockedAchievements, ...newlyUnlocked.map((b) => b.id)])
+    ).slice(0, 12);
+
+    setUnlockedAchievements(merged);
+    if (achievementsToastArmedRef.current) {
+      showToast(`Achievement Unlocked: ${newlyUnlocked[0].title}!`);
+    }
+
+    if (!firebaseUser || !profileHydratedRef.current) return;
+    const sortedKey = [...merged].sort().join(',');
+    if (sortedKey === lastSyncedAchievementsRef.current) return;
+    lastSyncedAchievementsRef.current = sortedKey;
+
+    const uid = firebaseUser.uid;
+    updateDoc(doc(db, 'users', uid), {
+      unlockedAchievements: merged,
+      updatedAt: serverTimestamp(),
+    }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`));
+  }, [
+    bestStreak,
+    currentStreak,
+    dailyGoalDateKey,
+    dailyGoalMinutes,
+    dailyStudyMinutes,
+    emaxLevel,
+    firebaseUser,
+    flashcardDecks,
+    progressLogs,
+    showToast,
+    totalSessions,
+    unlockedAchievements,
+  ]);
 
   // Study Alarm & Pomodoro Loop
   useEffect(() => {
@@ -628,11 +926,22 @@ export default function App() {
 
   const handleSignOut = async () => {
     await signOut(auth);
+    profileHydratedRef.current = false;
+    prevKnownEmaxLevelRef.current = 1;
+    setPendingLevelUp(null);
+    setDailyGoalMinutes(30);
+    setDailyStudyMinutes(0);
+    setDailyGoalDateKey(getTodayDateKey());
+    setUnlockedAchievements([]);
+    lastSyncedAchievementsRef.current = '';
+    achievementsToastArmedRef.current = false;
     setProgressLogs([]);
     setFlashcardDecks([]);
     setAlarms([]);
     setSavedHubs([]);
     setCloudGroupMessages([]);
+    setTeachLearnPosts([]);
+    setTalentRequests([]);
     showToast('Signed out.');
   };
 
@@ -718,7 +1027,7 @@ export default function App() {
             reader.onerror = reject;
             reader.readAsDataURL(blob);
           });
-          const res = await fetch('/api/gemini/transcribe', {
+          const data = await safeFetchJson<{ text?: string }>('/api/gemini/transcribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -727,21 +1036,20 @@ export default function App() {
               language,
             }),
           });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'Transcription error');
-          if (data.text) {
-            setChatInput((prev) => (prev ? `${prev} ${data.text}` : data.text));
-            showToast('Audio transcribed into question bar.');
+          const transcribedText = data.text?.trim();
+          if (transcribedText) {
+            setChatInput((prev) => (prev ? `${prev} ${transcribedText}` : transcribedText));
+            showToast('Voice transcribed into your question bar.');
           }
         } catch (err: any) {
-          showToast(err?.message || 'Unable to transcribe audio.');
+          showToast(err?.message || 'Unable to transcribe audio right now. Please try again.');
         } finally {
           setMicTranscribing(false);
         }
       };
       chatRecorderRef.current = recorder;
       recorder.start();
-      showToast('Recording microphone audio... Click Mic again to transcribe.');
+      showToast('Recording audio... Tap the Mic button again when ready.');
     } catch {
       showToast('Microphone permission denied or unavailable.');
     }
@@ -753,65 +1061,97 @@ export default function App() {
     else setChatInput((p) => p + char);
   };
 
-  // Coaching File Upload
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Coaching File Upload (with automatic image compression for slow connections)
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const result = String(ev.target?.result || '');
+    try {
       if (file.type.startsWith('image/')) {
-        setAttachedImage({ data: result, mimeType: file.type, name: file.name });
-        showToast(`Image attached: ${file.name}`);
+        const compressed = await compressImageFile(file, 1280, 0.82);
+        setAttachedImage({
+          data: compressed.dataUrl,
+          mimeType: compressed.mimeType,
+          name: file.name,
+        });
+        showToast(`Photo ready: ${file.name}`);
       } else {
-        setChatInput(`Please analyze this homework document: ${file.name}`);
+        setChatInput(`Please walk me through this study file step by step: ${file.name}`);
       }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    } catch {
+      showToast('Could not read that file. Please try another photo or shorter note.');
+    } finally {
+      e.target.value = '';
+    }
   };
 
-  // Server-Side Gemini AI Coaching
-  const handleAskAI = async (overridePrompt?: string) => {
+  // Server-Side Gemini AI Coaching (with safe JSON parsing, pacing mode, and one-tap retry)
+  const handleAskAI = async (
+    overridePrompt?: string,
+    overrideOptions?: {
+      image?: { data: string; mimeType: string; name: string } | null;
+      pacingMode?: MentorPacingMode;
+      skipUserBubble?: boolean;
+    }
+  ) => {
+    const activeAttachment =
+      overrideOptions?.image !== undefined ? overrideOptions.image : attachedImage;
+    const activePacing = overrideOptions?.pacingMode || pacingMode;
     const queryText = (overridePrompt !== undefined ? overridePrompt : chatInput).trim();
-    if (!queryText && !attachedImage) return;
+    if (!queryText && !activeAttachment) return;
 
-    const userMessage: ChatMessage = {
-      id: `u-${Date.now()}`,
-      sender: 'user',
-      text: queryText || 'Analyze and solve this homework note',
-      image: attachedImage?.data,
-      fileInfo: attachedImage?.name,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
+    const effectivePrompt =
+      queryText || 'Please look at this homework photo and guide me kindly step by step.';
 
-    setChatMessages((prev) => [...prev, userMessage]);
-    setChatInput('');
-    const currentAttachment = attachedImage;
-    setAttachedImage(null);
+    const historySnapshot = chatMessages
+      .filter((m) => !m.isError && m.id !== 'welcome' && m.id !== 'reset')
+      .slice(-8)
+      .map((m) => ({ sender: m.sender, text: m.text }));
+
+    if (!overrideOptions?.skipUserBubble) {
+      const userMessage: ChatMessage = {
+        id: `u-${Date.now()}`,
+        sender: 'user',
+        text: effectivePrompt,
+        image: activeAttachment?.data,
+        fileInfo: activeAttachment?.name,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      setChatMessages((prev) => [...prev, userMessage]);
+    }
+
+    if (overridePrompt === undefined) {
+      setChatInput('');
+    }
+    if (overrideOptions?.image === undefined) {
+      setAttachedImage(null);
+    }
     setIsAiLoading(true);
 
+    const retryPayload: RetryCoachingPayload = {
+      prompt: effectivePrompt,
+      image: activeAttachment || null,
+      pacingMode: activePacing,
+    };
+
     try {
-      const res = await fetch('/api/gemini/generate', {
+      const data = await safeFetchJson<{ text?: string }>('/api/gemini/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        timeoutMs: 60000,
         body: JSON.stringify({
-          prompt: queryText,
+          prompt: effectivePrompt,
           board: board.toUpperCase(),
           language,
-          imageBase64: currentAttachment?.data,
-          mimeType: currentAttachment?.mimeType,
+          pacingMode: activePacing,
+          history: historySnapshot,
+          imageBase64: activeAttachment?.data,
+          mimeType: activeAttachment?.mimeType,
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `Server error (${res.status})`);
-      }
-
-      const aiText = data.text || 'Response generated.';
+      const aiText = data.text?.trim() || 'Let us walk through this together step by step.';
       setChatMessages((prev) => [
-        ...prev,
+        ...prev.filter((m) => !m.isError),
         {
           id: `ai-${Date.now()}`,
           sender: 'ai',
@@ -820,17 +1160,21 @@ export default function App() {
         },
       ]);
 
-      const detectedCategory = classifyStudyCategory(`${queryText} ${aiText}`);
+      const detectedCategory = classifyStudyCategory(`${effectivePrompt} ${aiText}`);
       recordStudyProgress(20, detectedCategory, 'coaching');
       if (voiceConvActive) speakText(aiText);
     } catch (err: any) {
-      const errText = err?.message || 'Unable to reach Gemini Coaching API.';
+      const errText =
+        err?.message ||
+        'Our study mentor had a brief connection hiccup. Please tap Retry in a moment.';
       setChatMessages((prev) => [
         ...prev,
         {
           id: `err-${Date.now()}`,
           sender: 'ai',
-          text: `Notice: ${errText}`,
+          text: errText,
+          isError: true,
+          retryPayload,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -1023,6 +1367,161 @@ export default function App() {
     }
   };
 
+  // Mutual Teach & Learn Exchange Handlers
+  const handlePublishTeachLearnPost = async (payload: {
+    exchangeMode: TeachLearnExchangeMode;
+    category: StudyCategory;
+    title: string;
+    content: string;
+    keyTakeaway: string;
+  }): Promise<boolean> => {
+    if (!firebaseUser) {
+      showToast('Sign in with Google to share lessons or student insights.');
+      return false;
+    }
+    const postId = `tl_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const safeBoard = VALID_BOARDS.includes(board) ? board : 'cdc';
+    try {
+      await setDoc(doc(db, 'teachLearnPosts', postId), {
+        authorUid: firebaseUser.uid,
+        authorName: (firebaseUser.displayName || 'Global Learner').slice(0, 80),
+        exchangeMode: payload.exchangeMode,
+        category: payload.category,
+        board: safeBoard,
+        title: payload.title.slice(0, 140),
+        content: payload.content.slice(0, 1500),
+        keyTakeaway: payload.keyTakeaway.slice(0, 280),
+        endorsementCount: 0,
+        isPublic: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await recordStudyProgress(20, payload.category, 'coaching');
+      showToast(
+        payload.exchangeMode === 'learn_from_student'
+          ? 'Student wisdom shared! (+20 EMAX pts)'
+          : 'Lesson published for students! (+20 EMAX pts)'
+      );
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `teachLearnPosts/${postId}`);
+      return false;
+    }
+  };
+
+  const handleEndorseTeachLearnPost = async (post: TeachLearnPostItem): Promise<void> => {
+    if (!firebaseUser) return;
+    try {
+      await updateDoc(doc(db, 'teachLearnPosts', post.id), {
+        endorsementCount: post.endorsementCount + 1,
+        updatedAt: serverTimestamp(),
+      });
+      if (post.exchangeMode === 'learn_from_student') {
+        await recordStudyProgress(5, post.category, 'coaching');
+      }
+      showToast('Appreciation recorded!');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `teachLearnPosts/${post.id}`);
+    }
+  };
+
+  const handleDeleteTeachLearnPost = async (postId: string): Promise<void> => {
+    if (!firebaseUser) return;
+    try {
+      await deleteDoc(doc(db, 'teachLearnPosts', postId));
+      showToast('Post removed.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `teachLearnPosts/${postId}`);
+    }
+  };
+
+  // Mallik Group Talent Support & Owner-Confirmed Licence Distribution Handlers
+  const handleSubmitTalentLicenceRequest = async (payload: {
+    studentName: string;
+    regionOrSchool: string;
+    talentArea: TalentArea;
+    talentProof: string;
+    resourceBarrier: string;
+    supportTier: MallikSupportTier;
+    nominatedBy: string;
+  }): Promise<boolean> => {
+    if (!firebaseUser) {
+      showToast('Sign in with Google to submit a talent licence request.');
+      return false;
+    }
+    const reqId = `licreq_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    try {
+      await setDoc(doc(db, 'talentLicenceRequests', reqId), {
+        applicantUid: firebaseUser.uid,
+        studentName: payload.studentName.slice(0, 80),
+        regionOrSchool: payload.regionOrSchool.slice(0, 120),
+        talentArea: payload.talentArea,
+        talentProof: payload.talentProof.slice(0, 1200),
+        resourceBarrier: payload.resourceBarrier.slice(0, 600),
+        supportTier: payload.supportTier,
+        nominatedBy: payload.nominatedBy.slice(0, 80),
+        status: 'pending_owner_confirmation',
+        ownerConfirmed: false,
+        approvedByEmail: '',
+        ownerConfirmationNote: '',
+        licenceCode: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        'Request submitted! Licence distribution waits for Niraj Mallik (Owner) confirmation.'
+      );
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `talentLicenceRequests/${reqId}`);
+      return false;
+    }
+  };
+
+  const handleOwnerLicenceDecision = async (payload: {
+    request: TalentLicenceRequestItem;
+    decision: 'approved' | 'declined';
+    ownerNote: string;
+  }): Promise<boolean> => {
+    if (
+      !firebaseUser ||
+      firebaseUser.email?.toLowerCase() !== 'nirajmallik143@gmail.com' ||
+      !firebaseUser.emailVerified
+    ) {
+      showToast('Only Owner Niraj Mallik (nirajmallik143@gmail.com) can confirm licence distribution.');
+      return false;
+    }
+
+    const year = new Date().getFullYear();
+    const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const licenceCode =
+      payload.decision === 'approved' ? `MG-LIC-${year}-${randomSuffix}` : '';
+
+    try {
+      await updateDoc(doc(db, 'talentLicenceRequests', payload.request.id), {
+        status: payload.decision,
+        ownerConfirmed: payload.decision === 'approved',
+        approvedByEmail: 'nirajmallik143@gmail.com',
+        ownerConfirmationNote: payload.ownerNote.slice(0, 400),
+        licenceCode,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        payload.decision === 'approved'
+          ? `Owner Confirmed: Mallik Group Licence ${licenceCode} issued to ${payload.request.studentName}!`
+          : `Updated request for ${payload.request.studentName}.`
+      );
+      return true;
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `talentLicenceRequests/${payload.request.id}`
+      );
+      return false;
+    }
+  };
+
   const activeKeys = keyboardsData[language] || keyboardsData.en;
   const allVideos = [...cloudVideos, ...defaultVideos];
   const allGroupMessages = [...seedGroupMessages, ...cloudGroupMessages];
@@ -1058,7 +1557,7 @@ export default function App() {
           <div className="flex items-center gap-4">
             <div className="w-14 h-14 rounded-full border-2 border-cyan-400/60 shadow-lg shadow-cyan-500/20 overflow-hidden flex-shrink-0 bg-slate-950">
               <img
-                src="/assets/aistudio/357107676_03f698c2.jpeg"
+                src={`${import.meta.env.BASE_URL}assets/aistudio/357107676_03f698c2.jpeg`}
                 alt="Mallik Group For Humanity Logo"
                 className="w-full h-full object-cover"
               />
@@ -1109,17 +1608,17 @@ export default function App() {
         </div>
 
         {/* Toolbar: Board + Language + Virtual Keyboard + Install */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 glass-card p-3 rounded-2xl">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-2 bg-slate-950 px-3 py-2 rounded-xl border border-slate-800">
-              <i className="fa-solid fa-graduation-cap text-cyan-400 text-xs" />
+        <div className="mt-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 glass-card p-3 rounded-2xl">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-center gap-2 w-full lg:w-auto">
+            <div className="flex items-center gap-2 bg-slate-950 px-3 py-1.5 min-h-[40px] rounded-xl border border-slate-800">
+              <i className="fa-solid fa-graduation-cap text-cyan-400 text-xs flex-shrink-0" />
               <select
                 value={board}
                 onChange={(e) => {
                   setBoard(e.target.value);
                   showToast(`Curriculum set to ${e.target.options[e.target.selectedIndex].text}`);
                 }}
-                className="bg-transparent text-xs text-white focus:outline-none cursor-pointer"
+                className="w-full bg-transparent text-xs leading-5 py-1 text-white focus:outline-none cursor-pointer"
               >
                 <option value="cdc" className="bg-slate-900">Nepal CDC (Grades 1-12 &amp; SEE)</option>
                 <option value="neb" className="bg-slate-900">Nepal NEB (+2 Science &amp; Mgmt)</option>
@@ -1129,12 +1628,12 @@ export default function App() {
               </select>
             </div>
 
-            <div className="flex items-center gap-2 bg-slate-950 px-3 py-2 rounded-xl border border-slate-800">
-              <i className="fa-solid fa-globe text-amber-400 text-xs" />
+            <div className="flex items-center gap-2 bg-slate-950 px-3 py-1.5 min-h-[40px] rounded-xl border border-slate-800">
+              <i className="fa-solid fa-globe text-amber-400 text-xs flex-shrink-0" />
               <select
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
-                className="bg-transparent text-xs text-white focus:outline-none cursor-pointer max-w-[140px]"
+                className="w-full bg-transparent text-xs leading-5 py-1 text-white focus:outline-none cursor-pointer sm:max-w-[170px]"
               >
                 <option value="en" className="bg-slate-900">English</option>
                 <option value="np" className="bg-slate-900">नेपाली (Nepali)</option>
@@ -1155,7 +1654,7 @@ export default function App() {
             <button
               onClick={() => setImmersive3DPeek(true)}
               className="min-h-[38px] bg-slate-800/90 hover:bg-slate-700 text-cyan-200 text-xs font-semibold px-3 py-1.5 rounded-xl border border-cyan-400/40 flex items-center gap-1.5 transition"
-              title="Inspect interactive 3D Himalayan Mallik Group backdrop"
+              title="Open 3D View 🇳🇵 (Respiratory System, My Repository 3D & Himalayan 3D)"
             >
               <i className="fa-solid fa-cubes text-cyan-400" />
               <span>3D View 🇳🇵</span>
@@ -1167,16 +1666,18 @@ export default function App() {
               <i className="fa-solid fa-keyboard" />
               <span>{t.kbToggle}</span>
             </button>
-            <button
-              onClick={async () => {
-                if (isInstallable) await install();
-                else setInstallModalOpen(true);
-              }}
-              className="min-h-[38px] bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-xl border border-cyan-500/30 flex items-center gap-1.5 transition"
-            >
-              <i className="fa-solid fa-cloud-arrow-down text-cyan-400" />
-              <span>{t.txtOnetap}</span>
-            </button>
+            {!isInstalled && (
+              <button
+                onClick={async () => {
+                  if (isInstallable) await install();
+                  else setInstallModalOpen(true);
+                }}
+                className="min-h-[38px] bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3.5 py-1.5 rounded-xl border border-cyan-500/30 flex items-center gap-1.5 transition"
+              >
+                <i className="fa-solid fa-cloud-arrow-down text-cyan-400" />
+                <span>{isInstallable ? 'Install App' : t.txtOnetap}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1210,6 +1711,7 @@ export default function App() {
           {[
             { id: 'coaching', icon: 'fa-brain', label: t.tCoaching },
             { id: 'progress', icon: 'fa-chart-line', label: 'Progress' },
+            { id: 'teachlearn', icon: 'fa-hand-holding-heart', label: 'Teach & Licences' },
             { id: 'emax', icon: 'fa-atom', label: t.tEmax },
             { id: 'studio', icon: 'fa-wand-magic-sparkles', label: 'Media & Audio Studio' },
             { id: 'hubs', icon: 'fa-map-location-dot', label: 'Learning Hubs Map' },
@@ -1240,49 +1742,70 @@ export default function App() {
         {/* Tab: AI Coaching */}
         {activeTab === 'coaching' && (
           <section className="mt-4 space-y-4">
-            <div className="glass-card rounded-3xl h-[580px] flex flex-col overflow-hidden">
-              <div className="bg-slate-900/90 px-5 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-mono font-semibold text-white tracking-wider">
-                  {t.coachingTitle}
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={() => {
-                      setActiveDeckId(null);
-                      setFlashcardStudioOpen(true);
-                    }}
-                    className="min-h-[36px] px-3 py-1 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-bold flex items-center gap-1.5 transition"
-                  >
-                    <i className="fa-solid fa-layer-group" />
-                    <span>Flashcards ({flashcardDecks.length})</span>
-                  </button>
-                  <button
-                    onClick={toggleVoiceConversation}
-                    className={`min-h-[36px] text-xs px-3 py-1 rounded-xl border flex items-center gap-1.5 transition ${
-                      voiceConvActive
-                        ? 'bg-emerald-600 border-emerald-400 text-white'
-                        : 'bg-slate-800 border-slate-700 text-cyan-300 hover:text-white'
-                    }`}
-                  >
-                    <i className="fa-solid fa-microphone-lines" />
-                    <span>{voiceConvActive ? 'Voice: On' : 'Voice: Off'}</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setChatMessages([
-                        {
-                          id: 'reset',
-                          sender: 'ai',
-                          text: t.welcome,
-                          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                        },
-                      ]);
-                      setAttachedImage(null);
-                    }}
-                    className="min-h-[36px] text-xs text-slate-300 hover:text-white bg-slate-800 px-3 py-1 rounded-xl"
-                  >
-                    {t.btnReset}
-                  </button>
+            <div className="glass-card rounded-3xl min-h-[520px] h-[68dvh] max-h-[760px] flex flex-col overflow-hidden">
+              <div className="bg-slate-900/90 px-4 sm:px-5 py-3 border-b border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-semibold text-white tracking-wide">
+                    {t.coachingTitle}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => {
+                        setActiveDeckId(null);
+                        setFlashcardStudioOpen(true);
+                      }}
+                      className="min-h-[36px] px-3 py-1 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <i className="fa-solid fa-layer-group" />
+                      <span>Flashcards ({flashcardDecks.length})</span>
+                    </button>
+                    <button
+                      onClick={toggleVoiceConversation}
+                      className={`min-h-[36px] text-xs px-3 py-1 rounded-xl border flex items-center gap-1.5 transition ${
+                        voiceConvActive
+                          ? 'bg-emerald-600 border-emerald-400 text-white'
+                          : 'bg-slate-800 border-slate-700 text-cyan-300 hover:text-white'
+                      }`}
+                    >
+                      <i className="fa-solid fa-microphone-lines" />
+                      <span>{voiceConvActive ? 'Voice: On' : 'Voice: Off'}</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        setChatMessages([
+                          {
+                            id: 'reset',
+                            sender: 'ai',
+                            text: t.welcome,
+                            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                          },
+                        ]);
+                        setAttachedImage(null);
+                      }}
+                      className="min-h-[36px] text-xs text-slate-300 hover:text-white bg-slate-800 px-3 py-1 rounded-xl"
+                    >
+                      {t.btnReset}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Calm Pacing Selector */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400 mr-1">Mentor pace:</span>
+                  {PACING_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPacingMode(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                        pacingMode === opt.id
+                          ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                          : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -1292,32 +1815,131 @@ export default function App() {
                     key={msg.id}
                     className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
                   >
-                    <div
-                      className={`max-w-[85%] rounded-2xl p-4 leading-relaxed ${
-                        msg.sender === 'user'
-                          ? 'bg-cyan-600 text-white rounded-tr-none'
-                          : 'bg-slate-800/90 border border-slate-700 text-slate-100 rounded-tl-none'
-                      }`}
-                    >
-                      {msg.image && (
-                        <img
-                          src={msg.image}
-                          alt="Uploaded homework"
-                          className="max-h-48 rounded-xl border border-white/20 object-cover mb-2"
-                        />
-                      )}
-                      <div className="whitespace-pre-line text-xs sm:text-sm">{msg.text}</div>
-                      <span className="block text-[10px] opacity-60 text-right mt-1.5 font-mono">
-                        {msg.timestamp}
-                      </span>
-                    </div>
+                    {msg.isError ? (
+                      <div className="max-w-[92%] sm:max-w-[85%] rounded-2xl rounded-tl-none p-4 bg-amber-950/55 border border-amber-500/40 text-amber-100 space-y-3">
+                        <div className="flex items-start gap-2.5">
+                          <i className="fa-solid fa-circle-info text-amber-300 mt-0.5" />
+                          <div className="space-y-1">
+                            <p className="text-xs sm:text-sm font-semibold text-white">{msg.text}</p>
+                            <p className="text-[11px] text-amber-200/85">
+                              Helpful tips: check your internet connection, try a shorter question or smaller photo, or switch to &ldquo;Explain simply&rdquo;.
+                            </p>
+                          </div>
+                        </div>
+                        {msg.retryPayload && (
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={isAiLoading}
+                              onClick={() =>
+                                handleAskAI(msg.retryPayload!.prompt, {
+                                  image: msg.retryPayload!.image,
+                                  pacingMode: msg.retryPayload!.pacingMode,
+                                  skipUserBubble: true,
+                                })
+                              }
+                              className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition"
+                            >
+                              <i className="fa-solid fa-rotate-right" />
+                              <span>Retry</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAiLoading}
+                              onClick={() => {
+                                setPacingMode('simple');
+                                handleAskAI(msg.retryPayload!.prompt, {
+                                  image: msg.retryPayload!.image,
+                                  pacingMode: 'simple',
+                                  skipUserBubble: true,
+                                });
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-400/30 text-amber-200 font-semibold text-xs transition"
+                            >
+                              Try &ldquo;Explain simply&rdquo;
+                            </button>
+                          </div>
+                        )}
+                        <span className="block text-[10px] opacity-60 text-right font-mono">
+                          {msg.timestamp}
+                        </span>
+                      </div>
+                    ) : (
+                      <div
+                        className={`max-w-[90%] sm:max-w-[85%] rounded-2xl p-4 leading-relaxed ${
+                          msg.sender === 'user'
+                            ? 'bg-cyan-600 text-white rounded-tr-none'
+                            : 'bg-slate-800/90 border border-slate-700 text-slate-100 rounded-tl-none'
+                        }`}
+                      >
+                        {msg.image && (
+                          <img
+                            src={msg.image}
+                            alt="Uploaded homework"
+                            className="max-h-48 rounded-xl border border-white/20 object-cover mb-2"
+                          />
+                        )}
+                        {msg.sender === 'ai' ? (
+                          <FormattedMessageText text={msg.text} />
+                        ) : (
+                          <div className="whitespace-pre-line text-xs sm:text-sm" dir="auto">
+                            {msg.text}
+                          </div>
+                        )}
+
+                        {msg.sender === 'ai' && msg.id !== 'welcome' && msg.id !== 'reset' && (
+                          <div className="mt-3 pt-2.5 border-t border-slate-700/70 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => speakText(msg.text)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-950 text-cyan-300 text-[11px] font-semibold flex items-center gap-1"
+                            >
+                              <i className="fa-solid fa-volume-high" />
+                              <span>Listen</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAiLoading}
+                              onClick={() => {
+                                setPacingMode('simple');
+                                handleAskAI(
+                                  'Can you explain that even more simply with one everyday example?',
+                                  { pacingMode: 'simple' }
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-950 text-emerald-300 text-[11px] font-semibold"
+                            >
+                              Explain simpler
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAiLoading}
+                              onClick={() =>
+                                handleAskAI(
+                                  'Give me one gentle practice question to test if I understood this.',
+                                  { pacingMode }
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-950 text-indigo-300 text-[11px] font-semibold"
+                            >
+                              Quick check-in question
+                            </button>
+                          </div>
+                        )}
+
+                        <span className="block text-[10px] opacity-60 text-right mt-1.5 font-mono">
+                          {msg.timestamp}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 ))}
 
                 {isAiLoading && (
                   <div className="flex justify-start">
-                    <div className="bg-slate-800/80 p-3.5 rounded-2xl border border-cyan-500/30 text-xs text-cyan-200">
-                      Thinking through {board.toUpperCase()} curriculum principles...
+                    <div className="bg-slate-800/80 p-3.5 rounded-2xl border border-cyan-500/30 text-xs text-cyan-200 flex items-center gap-2">
+                      <i className="fa-solid fa-spinner fa-spin" />
+                      <span>Preparing a calm, step-by-step {board.toUpperCase()} explanation...</span>
                     </div>
                   </div>
                 )}
@@ -1341,8 +1963,16 @@ export default function App() {
               />
 
               {/* Quick Prompts & Attachments */}
-              <div className="px-4 py-2 bg-slate-900/50 border-t border-slate-800 flex items-center justify-between gap-2 overflow-x-auto">
-                <div className="flex gap-2">
+              <div className="px-4 py-2.5 bg-slate-900/60 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={() =>
+                      handleAskAI("I'm feeling a little stuck or overwhelmed on this topic. Can we take a calm breath and review the basics step by step?")
+                    }
+                    className="bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 text-xs px-3 py-1.5 rounded-xl whitespace-nowrap border border-emerald-500/30"
+                  >
+                    Feeling stuck? Slow down
+                  </button>
                   <button
                     onClick={() => handleAskAI('Explain Photosynthesis light and dark reactions step by step.')}
                     className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-1.5 rounded-xl whitespace-nowrap border border-slate-700"
@@ -1362,16 +1992,16 @@ export default function App() {
                     Quadratic Equations
                   </button>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2 flex-shrink-0">
                   <button
                     onClick={() => coachingFileInputRef.current?.click()}
-                    className="bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs px-3 py-1.5 rounded-xl whitespace-nowrap border border-cyan-500/30"
+                    className="min-h-[38px] bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs px-3 py-1.5 rounded-xl whitespace-nowrap border border-cyan-500/30"
                   >
                     {t.btnUpload}
                   </button>
                   <button
                     onClick={() => coachingCameraInputRef.current?.click()}
-                    className="bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs px-3 py-1.5 rounded-xl whitespace-nowrap border border-emerald-500/30"
+                    className="min-h-[38px] bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs px-3 py-1.5 rounded-xl whitespace-nowrap border border-emerald-500/30"
                   >
                     {t.btnCamera}
                   </button>
@@ -1388,7 +2018,7 @@ export default function App() {
               )}
 
               {/* Input Row */}
-              <div className="p-3.5 bg-slate-950/90 border-t border-slate-800 flex gap-2 items-center">
+              <div className="p-3 sm:p-3.5 bg-slate-950/90 border-t border-slate-800 flex gap-2 items-center">
                 <button
                   onClick={handleQuickMicTranscribe}
                   disabled={micTranscribing}
@@ -1399,17 +2029,19 @@ export default function App() {
                 </button>
                 <input
                   type="text"
+                  dir="auto"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleAskAI();
                   }}
                   placeholder={t.placeholder}
-                  className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:border-cyan-500 outline-none"
+                  className="min-w-0 flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 min-h-[44px] text-xs sm:text-sm leading-5 text-white focus:border-cyan-500 outline-none"
                 />
                 <button
                   onClick={() => handleAskAI()}
-                  className="bg-cyan-500 hover:bg-cyan-400 w-12 h-11 rounded-xl flex items-center justify-center text-slate-950 font-bold flex-shrink-0"
+                  disabled={isAiLoading}
+                  className="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 w-11 h-11 rounded-xl flex items-center justify-center text-slate-950 font-bold flex-shrink-0"
                   title="Send Question"
                 >
                   <i className="fa-solid fa-paper-plane text-sm" />
@@ -1426,8 +2058,16 @@ export default function App() {
             bestStreak={bestStreak}
             emaxLevel={emaxLevel}
             emaxScore={emaxScore}
+            totalSessions={totalSessions}
             progressLogs={progressLogs}
             flashcardDecks={flashcardDecks}
+            pendingLevelUp={pendingLevelUp}
+            onConsumeLevelUp={() => setPendingLevelUp(null)}
+            dailyGoalMinutes={dailyGoalMinutes}
+            dailyStudyMinutes={dailyGoalDateKey === getTodayDateKey() ? dailyStudyMinutes : 0}
+            onUpdateDailyGoal={handleUpdateDailyGoal}
+            onLogStudyMinutes={handleLogStudyMinutes}
+            unlockedAchievements={unlockedAchievements}
             onOpenFlashcards={(deckId) => {
               setActiveDeckId(deckId || null);
               setFlashcardStudioOpen(true);
@@ -1659,20 +2299,48 @@ export default function App() {
           </section>
         )}
 
+        {/* Tab: Teach Students, Learn From Students & Mallik Group Talent Licences */}
+        {activeTab === 'teachlearn' && (
+          <TeachLearnLicenceHub
+            isSignedIn={Boolean(firebaseUser)}
+            currentUid={firebaseUser?.uid || null}
+            currentUserName={firebaseUser?.displayName || 'Global Learner'}
+            currentUserEmail={firebaseUser?.email || null}
+            board={board}
+            teachLearnPosts={teachLearnPosts}
+            talentRequests={talentRequests}
+            onSignIn={handleGoogleSignIn}
+            onPublishPost={handlePublishTeachLearnPost}
+            onEndorsePost={handleEndorseTeachLearnPost}
+            onDeletePost={handleDeleteTeachLearnPost}
+            onAskMentorAboutPost={(post) => {
+              setActiveTab('coaching');
+              handleAskAI(
+                post.exchangeMode === 'learn_from_student'
+                  ? `A student shared this insight titled "${post.title}" (${post.category}): "${post.content}". Let's learn from their perspective and deepen it together!`
+                  : `Please walk me through this lesson titled "${post.title}" (${post.category}): "${post.content}".`
+              );
+            }}
+            onSubmitTalentRequest={handleSubmitTalentLicenceRequest}
+            onOwnerDecision={handleOwnerLicenceDecision}
+            onToast={showToast}
+          />
+        )}
+
         {/* Tab: Mission & MIT License */}
         {activeTab === 'mission' && (
           <section className="mt-4 space-y-5">
             <div className="glass-card p-6 md:p-8 rounded-3xl space-y-6">
               <div className="relative rounded-2xl overflow-hidden border border-cyan-500/30 h-56 md:h-64 bg-slate-950">
                 <img
-                  src="/assets/aistudio/mallik_group_3d_logo_be051f10.png"
+                  src={`${import.meta.env.BASE_URL}assets/aistudio/mallik_group_3d_logo_be051f10.png`}
                   alt="Mallik Group Technology Innovation Origin 3D Himalayan View"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/35 to-transparent flex items-end justify-between p-5 gap-4">
                   <div className="flex items-center gap-3.5">
                     <img
-                      src="/assets/aistudio/357107676_03f698c2.jpeg"
+                      src={`${import.meta.env.BASE_URL}assets/aistudio/357107676_03f698c2.jpeg`}
                       alt="Mallik Group For Humanity Logo"
                       className="w-14 h-14 rounded-full border-2 border-cyan-400 object-cover shadow-lg"
                     />
@@ -1805,17 +2473,27 @@ export default function App() {
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="glass-card p-6 rounded-3xl max-w-sm w-full border border-cyan-500/30 text-center space-y-4">
             <img
-              src="/assets/aistudio/357107676_03f698c2.jpeg"
+              src={`${import.meta.env.BASE_URL}assets/aistudio/357107676_03f698c2.jpeg`}
               alt="Mallik Group App Icon"
               className="w-16 h-16 rounded-full mx-auto object-cover border-2 border-cyan-400"
             />
             <h3 className="text-base font-bold text-white">{t.instTitle}</h3>
-            <p className="text-xs text-slate-300">{t.instDesc}</p>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {isIOS
+                ? 'On iPhone or iPad Safari: tap the Share button at the bottom bar, then choose "Add to Home Screen" to install Sikshya 7G as a full-screen app.'
+                : t.instDesc}
+            </p>
+            <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3 text-left text-[11px] text-slate-300 space-y-1.5">
+              <p className="font-bold text-cyan-300">Direct Install Steps:</p>
+              <p>• <strong>Android / Chrome / Edge:</strong> Open browser menu (⋮) and tap <strong>Install App</strong> or <strong>Add to Home screen</strong>.</p>
+              <p>• <strong>iPhone / iPad (Safari):</strong> Tap <strong>Share</strong> → <strong>Add to Home Screen</strong>.</p>
+              <p>• <strong>Desktop:</strong> Click the <strong>Install</strong> icon inside the address bar.</p>
+            </div>
             <button
               onClick={() => setInstallModalOpen(false)}
-              className="w-full min-h-[44px] bg-cyan-500 text-slate-950 font-bold rounded-xl text-xs"
+              className="w-full min-h-[44px] bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-xl text-xs transition"
             >
-              Close
+              Got It
             </button>
           </div>
         </div>

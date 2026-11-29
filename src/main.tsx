@@ -1,7 +1,10 @@
 import { createRoot } from 'react-dom/client';
+import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 import { ErrorBoundary } from './components/ErrorBoundary';
+
+registerSW({ immediate: true });
 
 // Google Maps Platform Tier 1 Quota & Auth Detection (registered before React render)
 (window as any).gm_authFailure = () => {
