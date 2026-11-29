@@ -1,0 +1,6 @@
+{
+  "name": "Sikshya Global AI",
+  "description": "Free Universal Education AI powered by Google Gemini under MIT License by Niraj Mallik (Mallik Group 7G Quantum Architecture). Multilingual coaching, camera homework scanner, quantum circuit simulator, flashcards, progress analytics, creative media studio, and global learning hubs.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

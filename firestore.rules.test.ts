@@ -1,0 +1,200 @@
+/**
+ * Security Rule Adversarial Verification Suite ("Dirty Dozen")
+ * Maps the 12 adversarial payloads from security_spec.md to Firestore paths and assertions.
+ */
+
+export interface DirtyDozenCase {
+  id: number;
+  name: string;
+  actorUid: string;
+  emailVerified: boolean;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  path: string;
+  payload?: Record<string, unknown>;
+  expectedOutcome: 'PERMISSION_DENIED';
+}
+
+export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
+  {
+    id: 1,
+    name: 'Unverified Email Write',
+    actorUid: 'student_unverified',
+    emailVerified: false,
+    operation: 'create',
+    path: '/users/student_unverified',
+    payload: {
+      uid: 'student_unverified',
+      displayName: 'Unverified Student',
+      board: 'cdc',
+      language: 'en',
+      currentStreak: 1,
+      bestStreak: 1,
+      emaxLevel: 1,
+      emaxScore: 0,
+      totalSessions: 0,
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'Identity Spoofing on Profile Create',
+    actorUid: 'attacker_uid',
+    emailVerified: true,
+    operation: 'create',
+    path: '/users/attacker_uid',
+    payload: {
+      uid: 'victim_uid',
+      displayName: 'Victim',
+      board: 'cdc',
+      language: 'en',
+      currentStreak: 1,
+      bestStreak: 1,
+      emaxLevel: 1,
+      emaxScore: 0,
+      totalSessions: 0,
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'Cross-User PII Profile Read',
+    actorUid: 'attacker_uid',
+    emailVerified: true,
+    operation: 'get',
+    path: '/users/victim_uid',
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Shadow Field Injection (Privilege Escalation)',
+    actorUid: 'student_a',
+    emailVerified: true,
+    operation: 'create',
+    path: '/users/student_a',
+    payload: {
+      uid: 'student_a',
+      displayName: 'Student A',
+      board: 'cdc',
+      language: 'en',
+      currentStreak: 1,
+      bestStreak: 1,
+      emaxLevel: 1,
+      emaxScore: 0,
+      totalSessions: 0,
+      isAdmin: true,
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Immutable createdAt Tampering on Update',
+    actorUid: 'student_a',
+    emailVerified: true,
+    operation: 'update',
+    path: '/users/student_a',
+    payload: {
+      createdAt: '2020-01-01T00:00:00Z',
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Client-Supplied Timestamp Spoof',
+    actorUid: 'student_a',
+    emailVerified: true,
+    operation: 'create',
+    path: '/users/student_a/progressLogs/log_1',
+    payload: {
+      uid: 'student_a',
+      dateKey: '2026-11-29',
+      category: 'Quantum Physics',
+      activityType: 'emax',
+      pointsEarned: 50,
+      emaxLevelSnapshot: 2,
+      cumulativeScoreSnapshot: 150,
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Orphaned Subcollection Write Without Parent User Doc',
+    actorUid: 'orphan_user',
+    emailVerified: true,
+    operation: 'create',
+    path: '/users/orphan_user/flashcardDecks/deck_1',
+    payload: {
+      uid: 'orphan_user',
+      title: 'Quantum Gates',
+      category: 'Quantum Physics',
+      board: 'cdc',
+      cardCount: 1,
+      masteredCount: 0,
+      cards: [{ front: 'What is H?', back: 'Hadamard gate' }],
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'Document ID Poisoning (>128 chars)',
+    actorUid: 'student_a',
+    emailVerified: true,
+    operation: 'create',
+    path: `/users/student_a/studyAlarms/${'a'.repeat(160)}`,
+    payload: {
+      uid: 'student_a',
+      time: '08:00',
+      note: 'Math study',
+      active: true,
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Oversized Flashcard Deck Exhaustion (>25 cards)',
+    actorUid: 'student_a',
+    emailVerified: true,
+    operation: 'create',
+    path: '/users/student_a/flashcardDecks/deck_huge',
+    payload: {
+      uid: 'student_a',
+      title: 'Huge Deck',
+      category: 'Mathematics',
+      board: 'neb',
+      cardCount: 30,
+      masteredCount: 0,
+      cards: Array.from({ length: 30 }, (_, i) => ({ front: `Q${i}`, back: `A${i}` })),
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Unauthorized Cross-Owner Delete on CommunityVideo',
+    actorUid: 'attacker_uid',
+    emailVerified: true,
+    operation: 'delete',
+    path: '/communityVideos/official_video_1',
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Value Poisoning on Whitelisted Update Key',
+    actorUid: 'student_a',
+    emailVerified: true,
+    operation: 'update',
+    path: '/users/student_a/flashcardDecks/deck_1',
+    payload: {
+      masteredCount: -999,
+    },
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Blanket Collection List Scraping on Users',
+    actorUid: 'attacker_uid',
+    emailVerified: true,
+    operation: 'list',
+    path: '/users',
+    expectedOutcome: 'PERMISSION_DENIED',
+  },
+];

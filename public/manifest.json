@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "Sikshya Global AI",
+  "short_name": "Sikshya 7G",
+  "description": "Free Universal Education AI powered by Google Gemini under MIT License by Niraj Mallik (Mallik Group 7G Quantum Architecture).",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0A0F1C",
+  "theme_color": "#00D4FF",
+  "icons": [
+    {
+      "src": "/assets/aistudio/357107676_03f698c2.jpeg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/aistudio/357107676_03f698c2.jpeg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/aistudio/357107676_03f698c2.jpeg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "maskable"
+    }
+  ]
+}

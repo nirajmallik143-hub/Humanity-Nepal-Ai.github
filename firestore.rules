@@ -1,0 +1,313 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasValidParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidBoard(board) {
+      return board is string && board.size() >= 2 && board.size() <= 32 && board in ['cdc', 'neb', 'cambridge', 'ib', 'cbse'];
+    }
+
+    function isValidCategory(category) {
+      return category is string && category.size() >= 4 && category.size() <= 40 &&
+        category in ['Quantum Physics', 'Mathematics', 'Science', 'Computer Science', 'General'];
+    }
+
+    // Entity Validators
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'board', 'language',
+          'currentStreak', 'bestStreak', 'emaxLevel', 'emaxScore',
+          'totalSessions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'personId', 'board', 'language',
+          'currentStreak', 'bestStreak', 'lastStudyDate',
+          'emaxLevel', 'emaxScore', 'totalSessions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('personId' in data) || (data.personId is string && data.personId.size() >= 4 && data.personId.size() <= 40 && data.personId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+        isValidBoard(data.board) &&
+        data.language is string && data.language.size() >= 2 && data.language.size() <= 10 &&
+        data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 36500 &&
+        data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 36500 &&
+        (!('lastStudyDate' in data) || (data.lastStudyDate is string && data.lastStudyDate.size() <= 16)) &&
+        data.emaxLevel is int && data.emaxLevel >= 1 && data.emaxLevel <= 9999 &&
+        data.emaxScore is int && data.emaxScore >= 0 && data.emaxScore <= 100000000 &&
+        data.totalSessions is int && data.totalSessions >= 0 && data.totalSessions <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProgressLog(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'dateKey', 'category', 'activityType',
+          'pointsEarned', 'emaxLevelSnapshot', 'cumulativeScoreSnapshot', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'dateKey', 'category', 'activityType',
+          'pointsEarned', 'emaxLevelSnapshot', 'cumulativeScoreSnapshot', 'createdAt'
+        ]) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid == userId &&
+        data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        isValidCategory(data.category) &&
+        data.activityType is string && data.activityType in ['coaching', 'emax', 'flashcards', 'pomodoro'] &&
+        data.pointsEarned is int && data.pointsEarned >= 0 && data.pointsEarned <= 10000 &&
+        data.emaxLevelSnapshot is int && data.emaxLevelSnapshot >= 1 && data.emaxLevelSnapshot <= 9999 &&
+        data.cumulativeScoreSnapshot is int && data.cumulativeScoreSnapshot >= 0 && data.cumulativeScoreSnapshot <= 100000000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFlashcardDeck(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'title', 'category', 'board', 'cardCount',
+          'masteredCount', 'cards', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'title', 'category', 'board', 'cardCount',
+          'masteredCount', 'cards', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        isValidCategory(data.category) &&
+        data.board is string && data.board.size() >= 2 && data.board.size() <= 32 &&
+        data.cardCount is int && data.cardCount >= 1 && data.cardCount <= 25 &&
+        data.masteredCount is int && data.masteredCount >= 0 && data.masteredCount <= data.cardCount &&
+        data.cards is list && data.cards.size() >= 1 && data.cards.size() <= 25 &&
+        data.cards[0] is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudyAlarm(data, userId) {
+      return data.keys().hasAll(['uid', 'time', 'note', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'time', 'note', 'active', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid == userId &&
+        data.time is string && data.time.size() >= 4 && data.time.size() <= 10 &&
+        data.note is string && data.note.size() >= 1 && data.note.size() <= 160 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavedHub(data, userId) {
+      return data.keys().hasAll(['uid', 'hubName', 'region', 'lat', 'lng', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'hubName', 'region', 'lat', 'lng', 'createdAt']) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid == userId &&
+        data.hubName is string && data.hubName.size() >= 1 && data.hubName.size() <= 120 &&
+        data.region is string && data.region.size() >= 1 && data.region.size() <= 80 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCommunityVideo(data) {
+      return data.keys().hasAll([
+          'authorUid', 'authorName', 'title', 'category',
+          'description', 'videoUrl', 'duration', 'views', 'isPublic', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'authorUid', 'authorName', 'title', 'category',
+          'description', 'videoUrl', 'duration', 'views', 'isPublic', 'createdAt'
+        ]) &&
+        data.authorUid is string && data.authorUid == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+        data.videoUrl is string && data.videoUrl.size() >= 8 && data.videoUrl.size() <= 500 &&
+        data.duration is string && data.duration.size() >= 2 && data.duration.size() <= 32 &&
+        data.views is int && data.views >= 0 && data.views <= 100000000 &&
+        data.isPublic is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGroupMessage(data) {
+      return data.keys().hasAll(['authorUid', 'authorName', 'text', 'isVoice', 'roomId', 'createdAt']) &&
+        data.keys().hasOnly(['authorUid', 'authorName', 'badge', 'text', 'isVoice', 'voiceDuration', 'roomId', 'createdAt']) &&
+        data.authorUid is string && data.authorUid == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        (!('badge' in data) || (data.badge is string && data.badge.size() <= 40)) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.isVoice is bool &&
+        (!('voiceDuration' in data) || (data.voiceDuration is string && data.voiceDuration.size() <= 16)) &&
+        data.roomId is string && data.roomId == 'global-stem' &&
+        data.createdAt is timestamp;
+    }
+
+    // Health check document for boot connection test
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // User Profile (Private to Owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'personId', 'board', 'language',
+          'currentStreak', 'bestStreak', 'lastStudyDate',
+          'emaxLevel', 'emaxScore', 'totalSessions', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+
+      // Subcollection: Progress Logs
+      match /progressLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(logId) &&
+          isOwner(userId) &&
+          isValidProgressLog(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          hasValidParentUser(userId);
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(logId) && isOwner(userId);
+      }
+
+      // Subcollection: Flashcard Decks
+      match /flashcardDecks/{deckId} {
+        allow get: if isValidId(userId) && isValidId(deckId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(deckId) &&
+          isOwner(userId) &&
+          isValidFlashcardDeck(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidParentUser(userId);
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(deckId) &&
+          isOwner(userId) &&
+          isValidFlashcardDeck(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidParentUser(userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['masteredCount', 'title', 'cards', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(deckId) && isOwner(userId);
+      }
+
+      // Subcollection: Study Alarms
+      match /studyAlarms/{alarmId} {
+        allow get: if isValidId(userId) && isValidId(alarmId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(alarmId) &&
+          isOwner(userId) &&
+          isValidStudyAlarm(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidParentUser(userId);
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(alarmId) &&
+          isOwner(userId) &&
+          isValidStudyAlarm(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidParentUser(userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'time', 'note', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(alarmId) && isOwner(userId);
+      }
+
+      // Subcollection: Saved Global Learning Hubs
+      match /savedHubs/{hubId} {
+        allow get: if isValidId(userId) && isValidId(hubId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(hubId) &&
+          isOwner(userId) &&
+          isValidSavedHub(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          hasValidParentUser(userId);
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(hubId) && isOwner(userId);
+      }
+    }
+
+    // Community Educational Videos
+    match /communityVideos/{videoId} {
+      allow get: if isSignedIn() && isValidId(videoId) && existing().isPublic == true;
+      allow list: if isSignedIn() && existing().isPublic == true;
+      allow create: if isVerifiedUser() &&
+        isValidId(videoId) &&
+        isValidCommunityVideo(incoming()) &&
+        incoming().isPublic == true &&
+        incoming().views == 1 &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(videoId) &&
+        isValidCommunityVideo(incoming()) &&
+        existing().authorUid == request.auth.uid &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category']);
+      allow delete: if isVerifiedUser() && isValidId(videoId) && existing().authorUid == request.auth.uid;
+    }
+
+    // Global Peer Problem-Solving Group Messages
+    match /groupMessages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && existing().roomId == 'global-stem';
+      allow list: if isSignedIn() && existing().roomId == 'global-stem';
+      allow create: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidGroupMessage(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(messageId) && existing().authorUid == request.auth.uid;
+    }
+  }
+}
